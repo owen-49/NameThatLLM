@@ -220,6 +220,24 @@ hidden test 的 A/B 只能重新跑完整 pipeline 并提交：
 3. 想省时间可以先设 `EPOCHS=3` 做一次约 1 小时的 quick run 验证 assignment，
    但最终分数用完整 8 epochs。
 
+### B2 multi-depth 升级（fold 0 已验证）
+
+原先 B2 用的是最后一层（layer 12）的 mean embedding。逐层测试发现中间层明显更好：
+
+| embedding | residual LR BA (fold 0) |
+|---|---|
+| layer 12 mean（原方案） | 0.4796 |
+| layer 11 mean | 0.5481 |
+| layer 9 mean | 0.5444 |
+| mean(layer 7,9,11) | **0.5667** |
+| mean(layer 8,9,10,11) | 0.5611 |
+| mean(7,9,11) raw（不减 prompt 均值） | 0.4259 |
+
+现在 notebook 的 `embed_ids()` 使用 **58% / 75% / 92% 深度**的三层 mean pooling
+平均（DeBERTa-base 即 layer 7/9/11），residual B2 用 C=3，raw B2 用 C=1。
+这是零额外训练成本的升级，预期把 B2 OOF 从 0.433 推到 0.52+，融合 OOF 从
+0.471 推到 ~0.50，公榜从 0.400 继续上升。
+
 ## 提交分数偏低时的诊断（例如 0.312）
 
 本地参考：Track A 0.393 argmax / 0.441 assignment；Track A+B2 fold-0 0.509 / 0.585。

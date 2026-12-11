@@ -587,19 +587,32 @@ def predict_probs(model, loader, dev):
 
 @torch.no_grad()
 def embed_ids(model, ids_subset, dev, batch_size=8):
-    """Mean-pooled embeddings for a list of token-id sequences."""
+    """Multi-depth mean-pooled embeddings.
+
+    Mean-pool intermediate layers (58%, 75%, 92% depth) and average them.
+    For DeBERTa-base this is layers 7/9/11; fold-0 residual probe:
+    layer 12 = 0.4796, layer 11 = 0.5481, mean(7,9,11) = 0.5667.
+    """
     ds = TextDataset(ids_subset)
     dl = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate,
                     num_workers=0)
     model.eval()
+    n_layers = model.encoder.config.num_hidden_layers
+    layers = sorted({int(round(f * n_layers)) for f in (0.58, 0.75, 0.92)})
     out = []
     for b in dl:
         bi = b["input_ids"].to(dev)
         bm = b["attention_mask"].to(dev)
-        h = model.encoder(input_ids=bi, attention_mask=bm).last_hidden_state
-        m = bm.unsqueeze(-1).to(h.dtype)
-        mean = (h * m).sum(1) / m.sum(1).clamp(min=1.0)
-        out.append(mean.float().cpu().numpy())
+        hs = model.encoder(input_ids=bi, attention_mask=bm,
+                           output_hidden_states=True).hidden_states
+        m = bm.unsqueeze(-1).to(hs[0].dtype)
+        pooled = None
+        for l in layers:
+            h = hs[l]
+            mean = (h * m).sum(1) / m.sum(1).clamp(min=1.0)
+            pooled = mean if pooled is None else pooled + mean
+        pooled = pooled / len(layers)
+        out.append(pooled.float().cpu().numpy())
     return np.concatenate(out, 0)
 
 
@@ -690,7 +703,7 @@ def train_track_b(texts_, y_, prompt_ids_, folds_, test_texts_, test_clusters_,
 
         # raw-embedding probe: no prompt/cluster mean, safer if the hidden test
         # is not prompt-grouped
-        lr_raw = LogisticRegression(C=0.1, max_iter=5000)
+        lr_raw = LogisticRegression(C=1.0, max_iter=5000)
         lr_raw.fit(Etr, y_[itr])
         oof_emb_raw[iva] = lr_raw.predict_proba(Eva)
         test_emb_raw += lr_raw.predict_proba(Ete) / len(folds_)

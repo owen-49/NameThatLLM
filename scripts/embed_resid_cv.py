@@ -54,14 +54,22 @@ if len(test_texts) >= 3 * len(classes):
 def embed(model, ids_subset, batch_size=8):
     ds = TextDataset(ids_subset)
     dl = DataLoader(ds, batch_size=batch_size, shuffle=False, collate_fn=collate, num_workers=0)
+    n_layers = model.encoder.config.num_hidden_layers
+    layers = sorted({int(round(f * n_layers)) for f in (0.58, 0.75, 0.92)})
     out = []
     for b in dl:
         bi = b["input_ids"].to(device)
         bm = b["attention_mask"].to(device)
-        h = model.encoder(input_ids=bi, attention_mask=bm).last_hidden_state
-        m = bm.unsqueeze(-1).to(h.dtype)
-        mean = (h * m).sum(1) / m.sum(1).clamp(min=1.0)
-        out.append(mean.float().cpu().numpy())
+        hs = model.encoder(input_ids=bi, attention_mask=bm,
+                           output_hidden_states=True).hidden_states
+        m = bm.unsqueeze(-1).to(hs[0].dtype)
+        pooled = None
+        for l in layers:
+            h = hs[l]
+            mean = (h * m).sum(1) / m.sum(1).clamp(min=1.0)
+            pooled = mean if pooled is None else pooled + mean
+        pooled = pooled / len(layers)
+        out.append(pooled.float().cpu().numpy())
     return np.concatenate(out, 0)
 
 
@@ -100,7 +108,7 @@ for fi in FOLDS:
     Rte = resid(Ete, test_clusters)
     for C, Xtr, Xva, Xte, oof, tp, name in [
         (3.0, Rtr, Rva, Rte, oof_res, test_res, "resid"),
-        (0.1, Etr, Eva, Ete, oof_raw, test_raw, "raw"),
+        (1.0, Etr, Eva, Ete, oof_raw, test_raw, "raw"),
     ]:
         clf = LogisticRegression(C=C, max_iter=3000)
         clf.fit(Xtr, y[itr])
