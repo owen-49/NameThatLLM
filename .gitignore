@@ -1,0 +1,11 @@
+.DS_Store
+.github/
+work/
+models/
+*.pt
+*.bin
+*.zip
+*.npy
+*.npz
+__pycache__/
+.DS_Store
