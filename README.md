@@ -238,6 +238,51 @@ hidden test 的 A/B 只能重新跑完整 pipeline 并提交：
 这是零额外训练成本的升级，预期把 B2 OOF 从 0.433 推到 0.52+，融合 OOF 从
 0.471 推到 ~0.50，公榜从 0.400 继续上升。
 
+## 0.353 后的推进计划（最新）
+
+multi-depth B2 在 fold 0 上从 0.480 提到 0.567，但全量 8-epoch 提交后公榜从
+**0.400 退到 0.353**。这是典型的 OOF 过拟合训练 prompt 分布：中间层在 3-epoch
+checkpoint 上好看，8-epoch 全量训练后不一定迁移到未见 prompt。
+
+已回滚到 0.400 的配置：
+
+- `B2_MULTIDEPTH=False`（B2 回到最后一层 mean）；
+- `B2_RAW_C=0.1`；
+- `USE_ASSIGNMENT=False`；
+- 新增 `SKIP_ENCODER` 诊断开关。
+
+最新 0.353 的 log 证实了原因：
+
+- `OOF deberta_emb = 0.5272`（multi-depth），`deberta_emb_raw = 0.4034`；
+- 融合权重：`deberta_emb = 0.826`，`deberta_emb_raw = 0.0`，`resid_svd = 0.13`；
+- `OOF argmax = 0.5346`，`OOF + assignment = 0.6068`；
+- 公榜 **0.353**（上一版 layer-12 B2 / OOF 0.4712 是 0.400）。
+
+也就是说：OOF 提升来自 multi-depth residual B2 的过拟合，融合又把 82.6% 权重给了
+这个在 hidden 上不可靠的 track；raw B2 这个更安全的信号完全没进融合。
+这也说明 **log-loss 融合权重本身会过拟合 OOF**，后续需要 weight cap / uniform
+shrinkage，或者直接排除 residual tracks。
+
+### 后续顺序
+
+1. **确认 baseline**：用回滚后的 notebook 跑一版，确认回到 ~0.40（可选，2.2h）。
+2. **Track A-only 诊断**（15 分钟）：设 `SKIP_ENCODER=True` 提交，看 Track A 单独
+   在 hidden 上的分数。若 ~0.39，Track A 可迁移；若 ~0.30，说明 hidden 分布本身
+   和 train 差很多，继续调 B2/融合意义不大。
+3. **接公开 readers（推荐）**：cl5 四模型 OOF ~0.639、cl6 ~0.60，且是在更大的
+   public pool 上训练的，泛化性比我们 2.7k 本地训练强。attach
+   `name-that-llm-cl5-selected-tpu` / `name-that-llm-cl5-bases-cpu` /
+   `name-that-llm-cl6-llama3b-lora24-tpu`，用参考 code 做 inference + 融合。
+4. **或直接 fork 0.730**：如果目标是名次，这是最确定的路径。
+
+### 当前阶段的纪律
+
+- **OOF 不再作为 hidden 的可靠代理**；每次提交只改一个变量，记录配置和公榜。
+- 不要继续在本地 OOF 上叠 assignment / multi-depth / tie-break 等技巧，它们已经
+  多次证明不迁移。
+- 真正的瓶颈是 **2.7k/150 prompt 的训练数据**和 reader 强度；解决方式是 public
+  pool/cl5/cl6，而不是继续调 B2 的取层。
+
 ## 提交分数偏低时的诊断（例如 0.312）
 
 本地参考：Track A 0.393 argmax / 0.441 assignment；Track A+B2 fold-0 0.509 / 0.585。
